@@ -3,8 +3,9 @@
 // - a question: Claude Code's AskUserQuestion, as cards, or as a form for several questions or answers
 // - a permission: a tool waiting to be allowed, in Claude Code or Codex
 // - a restart: a waiting Claude session told something older than the plugin says now, see restart.mjs
-// An agent in an Orca chat (a bot's, or one started as a chat) has no terminal to press keys in, and
-// Orca lets nothing else answer it: its offers are only shown (`chat`), and answered in the chat.
+// An agent in an Orca chat (a bot's, or one started as a chat) has no terminal to press keys in. Its
+// next steps are sent as a message with `orca agent send` (Orca 1.4.287 and later); its questions and
+// permissions are only shown (`chat`), and answered in the chat.
 // The rules match agent-status-panel, which shows the same choices on a phone. The panel says only
 // which offer and which card: the worker reads the agent again when one is pressed, so a card from
 // an earlier turn does nothing, and keys go to a menu only after its screen is read.
@@ -30,8 +31,13 @@ const NEXT_BLOCK = /```next[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/
 const CONTROL = /[\u0000-\u001f\u007f]/
 const TRACKED_AGENTS = new Set(['claude', 'codex'])
 const PERMISSION_STATES = ['waiting', 'permission']
-// The pane key of an agent in an Orca chat, which has no terminal.
+// The pane key of an agent in an Orca chat, which has no terminal: the chat's Orca session id, then its leaf.
 const CHAT_PANE = 'structured-agent-session-'
+const SESSION_ADDRESS = 'orca_session_id:'
+// What an Orca without `agent send` answers: an older CLI, or an older host behind a newer one.
+const NO_CHAT_SEND = new Set(['incompatible_runtime', 'method_not_found'])
+// The send may have gone through: pressing again could send the message twice.
+const SEND_OUTCOME_UNKNOWN = new Set(['runtime_timeout', 'runtime_unavailable', 'operation_unknown'])
 const USED_MAX = 256
 const SUBMIT_WAIT_SECONDS = '8'
 const SEND_TIMEOUT_MS = 20_000
@@ -98,6 +104,13 @@ export function parseSuggestions(message) {
 
 function isChat(agent) {
   return typeof agent.paneKey === 'string' && agent.paneKey.startsWith(CHAT_PANE)
+}
+
+/** The address `orca agent send` takes for the chat a pane key names, or null for any other pane. */
+export function chatAddressOf(paneKey) {
+  if (typeof paneKey !== 'string' || !paneKey.startsWith(CHAT_PANE)) return null
+  const id = paneKey.slice(CHAT_PANE.length).split(':')[0]
+  return /^[0-9a-f-]{36}$/i.test(id) ? `${SESSION_ADDRESS}${id}` : null
 }
 
 /**
@@ -396,7 +409,8 @@ export async function readPaneScreen(run, paneKey) {
  * @param run        runs the Orca CLI with arguments and resolves to its JSON reply
  * @returns a function that takes `{ offer, index }` for a card, or `{ offer, answers }` for a form,
  *   and resolves to `{ sent: true }`, or to `{ sent: false, reason }`: `stale` when that card is no
- *   longer on offer, `chat` for an agent in an Orca chat, `typing` when Codex has a draft a prompt would join, `confirm` to allow a
+ *   longer on offer, `chat` for what an agent in an Orca chat must be answered in the chat (or an Orca
+ *   without `agent send`), `typing` when Codex has a draft a prompt would join, `confirm` to allow a
  *   dangerous command without `confirmed: true`, or what `restart` resolves to. It throws when sending fails.
  * @param restart    starts a session again, see restart.mjs
  * @param grantRest  allows the rest of the turn of a session id, see turn-grant.mjs
@@ -438,15 +452,40 @@ export function createNextSender({ readOffers, run, restart = async () => ({ sen
     if (!reply.result?.send?.accepted) throw new Error('the terminal did not accept the prompt')
   }
 
+  /**
+   * A chat takes a next step as a message, as if typed in it; a busy chat queues it behind its turn.
+   * Its questions and permissions wait on the chat's own buttons, which a message does not press.
+   */
+  async function sendToChat(offer, found, suggestion) {
+    const address = chatAddressOf(found.paneKey)
+    if (found.kind !== 'proposal' || !suggestion?.prompt || suggestion.action || !address) return { sent: false, reason: 'chat' }
+    take(offer)
+    let reply
+    try {
+      reply = await run(['agent', 'send', '--id', address, '--text', suggestion.prompt, '--json'], SEND_TIMEOUT_MS)
+    } catch (error) {
+      if (!SEND_OUTCOME_UNKNOWN.has(error.orcaCode)) used.delete(offer)
+      // An Orca without `agent send` gets the note to answer in the chat, as before.
+      if (NO_CHAT_SEND.has(error.orcaCode) || (error.orcaCode === 'invalid_argument' && /unknown command/i.test(error.message))) {
+        return { sent: false, reason: 'chat' }
+      }
+      throw error
+    }
+    if (reply.result?.status !== 'accepted') {
+      used.delete(offer)
+      throw new Error('the chat did not accept the message')
+    }
+    return { sent: true }
+  }
+
   return async function send({ offer, index, answers, confirmed = false } = {}) {
     const stale = { sent: false, reason: 'stale' }
     if (typeof offer !== 'string' || used.has(offer)) return stale
     const found = (await readOffers()).find((candidate) => candidate.id === offer)
     if (!found) return stale
-    // Answered in Orca's chat: nothing here reaches it.
-    if (found.chat) return { sent: false, reason: 'chat' }
-    const keys = answers !== undefined ? answerKeys(found.questions, answers) : null
+    const keys = answers !== undefined && !found.chat ? answerKeys(found.questions, answers) : null
     const suggestion = answers === undefined && Number.isInteger(index) ? found.suggestions?.[index] : null
+    if (found.chat) return sendToChat(offer, found, suggestion)
     if (!keys && !suggestion) return stale
     if (suggestion?.action === 'allow' && found.dangerous && confirmed !== true) return { sent: false, reason: 'confirm' }
     const { terminals } = (await run(['terminal', 'list', '--json'])).result
