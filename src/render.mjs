@@ -50,14 +50,17 @@ function renderSession(session) {
 <ol>${session.tasks.map(renderTask).join('')}</ol></section>`
 }
 
-/** A card of an agent in an Orca chat: the same look, but nothing to press, see next-actions.mjs. */
+/**
+ * A card of an agent in an Orca chat that only a person in the chat can answer, a question or a
+ * permission: the same look, but nothing to press, see next-actions.mjs. Its next steps are pressed.
+ */
 function shownCard(label, body) {
   return `<li><div class="action shown"><span class="label">${escape(label)}</span>${body}</div></li>`
 }
 
 function card(offer, index, label, lines, extra = '') {
   const body = lines.filter(([, text]) => text).map(([kind, text]) => `<span class="${kind}">${escape(text)}</span>`).join('')
-  if (offer.chat) return shownCard(label, body)
+  if (offer.chat && offer.kind !== 'proposal') return shownCard(label, body)
   return `<li><button type="button" class="action" data-next="${escape(offer.id)}" data-index="${index}"${extra}><span class="label">${escape(label)}</span>${body}</button></li>`
 }
 
@@ -77,6 +80,7 @@ function renderForm(offer) {
 }
 
 const CHAT_NOTE = '<p class="chat-note">このエージェントは Orca のチャットで動いています。ここからは送れないので、チャットで答えてください。</p>'
+const CHAT_SEND_NOTE = '<p class="chat-note">このエージェントは Orca のチャットで動いています。カードを押すと、チャットにメッセージとして送ります。</p>'
 
 /**
  * What the agent offers to choose from, one card under another: its next steps, its question or a
@@ -115,7 +119,7 @@ function renderNext(offer) {
   if (offer.allowed?.length > 0) {
     body += `<div class="allowed"><p>このターンでまとめて許可したもの</p><ul>${offer.allowed.map((line) => `<li>${escape(line)}</li>`).join('')}</ul></div>`
   }
-  if (offer.chat) body += CHAT_NOTE
+  if (offer.chat) body += offer.kind === 'proposal' ? CHAT_SEND_NOTE : CHAT_NOTE
   // Another offer is another set of cards: it replaces the old one without a transition.
   return `<div class="next ${offer.kind}${offer.chat ? ' chat' : ''}" data-key="${escape(`next\n${offer.id}`)}">${heading}${body}</div>`
 }

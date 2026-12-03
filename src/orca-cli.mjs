@@ -17,6 +17,14 @@ export function runOrca(cli, args, timeout = 10_000) {
   return new Promise((resolve, reject) => {
     execFile(cli, args, { timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
       if (error) {
+        // The CLI says why in JSON on stdout; its code tells a refusal from a failure.
+        try {
+          const failure = JSON.parse(stdout).error
+          if (failure?.code) {
+            reject(Object.assign(new Error(failure.message ?? error.message), { orcaCode: failure.code }))
+            return
+          }
+        } catch {}
         reject(error)
         return
       }
