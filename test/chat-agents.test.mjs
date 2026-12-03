@@ -5,6 +5,7 @@ import { isBotHome, readWorkspaces } from '../src/orca-cli.mjs'
 import { buildModel } from '../src/model.mjs'
 import { renderBody } from '../src/render.mjs'
 import { createChatReplyReader, lastReply } from '../src/claude-sessions.mjs'
+import { createChatReader, lastReplyOf } from '../src/chat-reply.mjs'
 import { mkdir, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { makeHome } from './helpers.mjs'
@@ -172,7 +173,44 @@ test('a chat’s whole reply is found among its folder’s transcripts by the st
   let asked = 0
   await offersOf([off], { readReply: async () => { asked += 1; return whole } })
   assert.equal(asked, 0)
-  const [offer] = await offersOf([home([chat({ lastAssistantMessage: start })])], { readReply: async (path, start) => (path === BOT && start ? whole : null) })
+  const [offer] = await offersOf([home([chat({ lastAssistantMessage: start })])], {
+    readReply: async ({ path, said, address, agent }) => (path === BOT && said === start && address === 'orca_session_id:24cd4041-94bf-4a5a-bdfc-78bfbe41bcf9' && agent === 'claude' ? whole : null)
+  })
   assert.equal(offer.chat, true)
   assert.deepEqual(offer.suggestions.map((s) => s.label), ['A'])
+})
+
+const entry = (role, text) => ({ kind: 'message', role, text })
+
+test('agent read gives a chat’s whole last reply, and nothing once anything follows it', () => {
+  assert.equal(lastReplyOf([{ kind: 'tool', name: 'Bash', state: 'completed' }, entry('assistant', 'done')]), 'done')
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '次へ')]), null)
+  assert.equal(lastReplyOf([entry('assistant', 'done'), { kind: 'tool', name: 'Bash', state: 'running' }]), null)
+  assert.equal(lastReplyOf([]), null)
+  assert.equal(lastReplyOf(undefined), null)
+})
+
+test('a chat is read with agent read, and an Orca without it reads Claude’s transcripts as before', async () => {
+  const whole = block([{ label: 'A', prompt: 'a' }])
+  const address = 'orca_session_id:24cd4041-94bf-4a5a-bdfc-78bfbe41bcf9'
+  const calls = []
+  const fallbacks = []
+  const fallback = async (path, said) => { fallbacks.push([path, said]); return 'from transcript' }
+  const read = createChatReader({ run: async (args) => { calls.push(args); return { ok: true, result: { state: 'done', entries: [entry('assistant', whole)] } } }, fallback })
+  assert.equal(await read({ path: BOT, said: 'done', address, agent: 'codex' }), whole, 'a Codex chat too')
+  assert.deepEqual(calls[0], ['agent', 'read', '--id', address, '--limit', '3', '--json'])
+  assert.deepEqual(fallbacks, [])
+
+  const working = createChatReader({ run: async () => ({ result: { state: 'working', entries: [entry('assistant', whole)] } }), fallback })
+  assert.equal(await working({ path: BOT, said: 'done', address, agent: 'claude' }), null, 'a turn still running')
+
+  let asked = 0
+  const old = createChatReader({ run: async () => { asked += 1; throw Object.assign(new Error('Unknown command: agent read'), { orcaCode: 'invalid_argument' }) }, fallback })
+  assert.equal(await old({ path: BOT, said: 'done', address, agent: 'claude' }), 'from transcript')
+  assert.equal(await old({ path: BOT, said: 'done', address, agent: 'claude' }), 'from transcript')
+  assert.equal(asked, 1, 'an Orca without agent read is not asked again')
+  assert.equal(await old({ path: BOT, said: 'done', address, agent: 'codex' }), null, 'only Claude has transcripts to search')
+
+  const failing = createChatReader({ run: async () => { throw Object.assign(new Error('gone'), { orcaCode: 'agent_unknown' }) }, fallback })
+  assert.equal(await failing({ path: BOT, said: 'done', address, agent: 'claude' }), 'from transcript')
 })
