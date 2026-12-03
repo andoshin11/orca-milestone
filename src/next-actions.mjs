@@ -11,6 +11,7 @@
 // an earlier turn does nothing, and keys go to a menu only after its screen is read.
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
+import { lacksCommand } from './chat-reply.mjs'
 import { isDangerous } from './dangerous.mjs'
 import { hasGrantHook } from './turn-grant.mjs'
 import { riskOf, whereOf } from './risk.mjs'
@@ -34,8 +35,6 @@ const PERMISSION_STATES = ['waiting', 'permission']
 // The pane key of an agent in an Orca chat, which has no terminal: the chat's Orca session id, then its leaf.
 const CHAT_PANE = 'structured-agent-session-'
 const SESSION_ADDRESS = 'orca_session_id:'
-// What an Orca without `agent send` answers: an older CLI, or an older host behind a newer one.
-const NO_CHAT_SEND = new Set(['incompatible_runtime', 'method_not_found'])
 // The send may have gone through: pressing again could send the message twice.
 const SEND_OUTCOME_UNKNOWN = new Set(['runtime_timeout', 'runtime_unavailable', 'operation_unknown'])
 const USED_MAX = 256
@@ -142,7 +141,7 @@ const RESTART_CARD = { label: '最新の指示で再開', action: 'restart', det
  * What a workspace's agent proposes now: only one that finished its turn. A Claude session told
  * something older gets one more card, to start it again under what the plugin says now.
  * @param launch { sessionId } of that session, or null
- * @param reply  the whole of what a Claude agent in a chat last said, of which Orca keeps only the start
+ * @param reply  the whole of what an agent in a chat last said, of which Orca keeps only the start
  */
 export function nextOffer(worktree, launch = null, reply = null) {
   const agent = soleAgent(worktree)
@@ -155,13 +154,13 @@ export function nextOffer(worktree, launch = null, reply = null) {
 }
 
 /**
- * What a Claude agent in a chat last said, read whole from its transcript; null for any other. Only
- * for the workspace on screen, the one whose cards show: the search reads several transcripts.
+ * What an agent in a chat last said, read whole, see chat-reply.mjs; null for any other. Only for the
+ * workspace on screen, the one whose cards show.
  */
 async function chatReplyOf(worktree, readReply) {
   const agent = soleAgent(worktree)
-  if (!worktree.isActive || !agent || !isChat(agent) || agent.agentType !== 'claude' || agent.state !== 'done') return null
-  return readReply(worktree.path, agent.lastAssistantMessage).catch(() => null)
+  if (!worktree.isActive || !agent || !isChat(agent) || agent.state !== 'done') return null
+  return readReply({ path: worktree.path, said: agent.lastAssistantMessage, address: chatAddressOf(agent.paneKey), agent: agent.agentType }).catch(() => null)
 }
 
 /** Only for the workspace on screen, the one whose cards show, and only while Claude waits idle. */
@@ -361,7 +360,7 @@ async function codexPermissionOffer(worktree, readPane) {
  * @param readLaunch   resolves a workspace path to its Claude session told something older, see restart.mjs
  * @param readLaunchInfo resolves a workspace path to its Claude session and command line, see restart.mjs
  * @param readAllowed  resolves a session id to what the rest of its turn allowed, see turn-grant.mjs
- * @param readReply    resolves a workspace path and the start of what its chat's agent said to the whole reply
+ * @param readReply    resolves `{ path, said, address, agent }` of a chat's agent to the whole of its last reply
  */
 export async function offersOf(worktrees, { readQuestion = async () => null, readCall = async () => null, readPane = async () => null, readLaunch = async () => null, readLaunchInfo = async () => null, readAllowed = async () => [], readReply = async () => null } = {}) {
   const offers = []
@@ -466,7 +465,7 @@ export function createNextSender({ readOffers, run, restart = async () => ({ sen
     } catch (error) {
       if (!SEND_OUTCOME_UNKNOWN.has(error.orcaCode)) used.delete(offer)
       // An Orca without `agent send` gets the note to answer in the chat, as before.
-      if (NO_CHAT_SEND.has(error.orcaCode) || (error.orcaCode === 'invalid_argument' && /unknown command/i.test(error.message))) {
+      if (lacksCommand(error)) {
         return { sent: false, reason: 'chat' }
       }
       throw error

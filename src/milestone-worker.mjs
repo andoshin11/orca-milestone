@@ -23,6 +23,7 @@ import {
 } from './claude-sessions.mjs'
 import { readCodexProgress } from './codex-progress.mjs'
 import { buildModel, withPairedFocus } from './model.mjs'
+import { createChatReader } from './chat-reply.mjs'
 import { createNextSender, readPaneScreen, readTerminalScreen } from './next-actions.mjs'
 import { createLaunchInfoReader, createLaunchReader, createRestarter } from './restart.mjs'
 import { createGrantAccess } from './turn-grant.mjs'
@@ -87,7 +88,7 @@ export function createMilestoneWorker({
     readLaunchInfo,
     readAllowed: (sessionId) => grants.allowed(sessionId),
     // Orca keeps only the start of what an agent in its chat said, without the next block.
-    readReply: createChatReplyReader(home)
+    readReply: createChatReader({ run: runArgs, fallback: createChatReplyReader(home) })
   }
   let lastHtml = null
   let started = null
