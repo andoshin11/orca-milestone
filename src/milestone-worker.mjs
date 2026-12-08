@@ -19,6 +19,7 @@ import {
   createChatReplyReader,
   pendingCall,
   turnEnded,
+  lastReply,
   pendingQuestion
 } from './claude-sessions.mjs'
 import { readCodexProgress } from './codex-progress.mjs'
@@ -88,7 +89,9 @@ export function createMilestoneWorker({
     readLaunchInfo,
     readAllowed: (sessionId) => grants.allowed(sessionId),
     // Orca keeps only the start of what an agent in its chat said, without the next block.
-    readReply: createChatReader({ run: runArgs, fallback: createChatReplyReader(home) })
+    readReply: createChatReader({ run: runArgs, fallback: createChatReplyReader(home) }),
+    // Orca forgets what Claude last said when Claude Code starts its session again, as on /compact.
+    readLastReply: createPendingReader(home, lastReply)
   }
   let lastHtml = null
   let started = null
