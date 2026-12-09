@@ -163,6 +163,18 @@ async function chatReplyOf(worktree, readReply) {
   return readReply({ path: worktree.path, said: agent.lastAssistantMessage, address: chatAddressOf(agent.paneKey), agent: agent.agentType }).catch(() => null)
 }
 
+/**
+ * What a Claude in a terminal last said, read from its transcript, when Orca no longer keeps it:
+ * Orca clears it when Claude Code starts a session again, as after /compact or on a resume, though
+ * the reply and its next block are still the last thing said. Only for the workspace on screen.
+ */
+async function terminalReplyOf(worktree, readLastReply) {
+  const agent = soleAgent(worktree)
+  if (!worktree.isActive || agent?.agentType !== 'claude' || isChat(agent) || agent.state !== 'done') return null
+  if (typeof agent.lastAssistantMessage === 'string' && agent.lastAssistantMessage.trim()) return null
+  return readLastReply(worktree.path).catch(() => null)
+}
+
 /** Only for the workspace on screen, the one whose cards show, and only while Claude waits idle. */
 async function launchOf(worktree, readLaunch) {
   const agent = soleAgent(worktree)
@@ -361,12 +373,14 @@ async function codexPermissionOffer(worktree, readPane) {
  * @param readLaunchInfo resolves a workspace path to its Claude session and command line, see restart.mjs
  * @param readAllowed  resolves a session id to what the rest of its turn allowed, see turn-grant.mjs
  * @param readReply    resolves `{ path, said, address, agent }` of a chat's agent to the whole of its last reply
+ * @param readLastReply resolves a workspace path to its Claude session's last reply, read from its transcript
  */
-export async function offersOf(worktrees, { readQuestion = async () => null, readCall = async () => null, readPane = async () => null, readLaunch = async () => null, readLaunchInfo = async () => null, readAllowed = async () => [], readReply = async () => null } = {}) {
+export async function offersOf(worktrees, { readQuestion = async () => null, readCall = async () => null, readPane = async () => null, readLaunch = async () => null, readLaunchInfo = async () => null, readAllowed = async () => [], readReply = async () => null, readLastReply = async () => null } = {}) {
   const offers = []
   for (const worktree of worktrees) {
+    const reply = (await chatReplyOf(worktree, readReply)) ?? (await terminalReplyOf(worktree, readLastReply))
     const offer =
-      nextOffer(worktree, await launchOf(worktree, readLaunch), await chatReplyOf(worktree, readReply)) ??
+      nextOffer(worktree, await launchOf(worktree, readLaunch), reply) ??
       (await questionOffer(worktree, readQuestion)) ??
       (await permissionOffer(worktree, readCall, readPane, readLaunchInfo)) ??
       (await codexPermissionOffer(worktree, readPane))

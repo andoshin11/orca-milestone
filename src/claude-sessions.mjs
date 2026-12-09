@@ -422,6 +422,37 @@ function pendingToolUse(text, matches) {
   return null
 }
 
+// What Claude Code writes for a command it runs itself, as /compact: the command, a caveat and its
+// output, none of which reaches Claude. A command that prompts Claude, as a skill, is written the
+// same way but has no output of its own; read from the end, a command counts only after its output.
+const COMMAND = /^\s*<command-(name|message|args)>/
+const COMMAND_OUTPUT = /^\s*<local-command-(stdout|stderr|caveat)>/
+
+function textsOf(entry) {
+  const content = entry.message?.content
+  if (typeof content === 'string') return [content]
+  return Array.isArray(content) ? content.filter((part) => part?.type === 'text').map((part) => part.text) : []
+}
+
+function every(entry, pattern) {
+  const texts = textsOf(entry)
+  return texts.length > 0 && texts.every((text) => typeof text === 'string' && pattern.test(text))
+}
+
+/** Tells, for the user entries of a transcript read from the end, those of a local command. */
+function localCommands() {
+  let output = false
+  return (entry) => {
+    if (every(entry, COMMAND_OUTPUT)) {
+      output = true
+      return true
+    }
+    const command = output && every(entry, COMMAND)
+    output = false
+    return command
+  }
+}
+
 /**
  * Whether the last turn in a transcript is over: Claude Code writes `turn_duration` when a turn ends,
  * and a prompt or a tool result after it starts another; the summary of a compaction does not. Orca
@@ -429,6 +460,7 @@ function pendingToolUse(text, matches) {
  * the user.
  */
 export function turnEnded(text) {
+  const isLocalCommand = localCommands()
   for (const line of text.split('\n').toReversed()) {
     if (!line.includes('"type"')) continue
     let entry
@@ -440,8 +472,9 @@ export function turnEnded(text) {
     // When it ended: Orca keeps the time the agent started working, which does not move while its
     // shells run, so this tells one turn from the next.
     if (entry.type === 'system' && entry.subtype === 'turn_duration') return Date.parse(entry.timestamp) || true
-    // Compacting while idle writes the summary as a user entry, which no one typed.
-    if (entry.type === 'user' && entry.isCompactSummary) continue
+    // Compacting while idle writes the summary and the /compact command as user entries, which
+    // start no turn.
+    if (entry.type === 'user' && (entry.isCompactSummary || isLocalCommand(entry))) continue
     if (entry.type === 'user' || entry.type === 'assistant') return null
   }
   return null
@@ -465,6 +498,7 @@ export function pendingCall(text) {
  * A reply comes in several entries, one per part; its text is the last part.
  */
 export function lastReply(text) {
+  const isLocalCommand = localCommands()
   for (const line of text.split('\n').toReversed()) {
     if (!line.includes('"type"')) continue
     let entry
@@ -475,8 +509,9 @@ export function lastReply(text) {
     }
     const content = entry.message?.content
     if (entry.type === 'user') {
-      // A prompt typed after the reply; tool results and meta lines are part of a turn.
-      if (!entry.isMeta && !entry.isCompactSummary && (typeof content === 'string' || content?.some?.((part) => part?.type === 'text'))) return null
+      // A prompt typed after the reply; tool results, meta lines and commands Claude Code ran
+      // itself, such as /compact, are not.
+      if (!entry.isMeta && !entry.isCompactSummary && !isLocalCommand(entry) && (typeof content === 'string' || content?.some?.((part) => part?.type === 'text'))) return null
       continue
     }
     if (entry.type !== 'assistant' || !Array.isArray(content)) continue
