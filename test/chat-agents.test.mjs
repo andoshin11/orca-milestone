@@ -190,6 +190,20 @@ test('agent read gives a chat’s whole last reply, and nothing once anything fo
   assert.equal(lastReplyOf(undefined), null)
 })
 
+test('a chat’s reply is still its last one after /compact and other slash commands typed after it', () => {
+  // What `orca agent read` gives after /compact in a chat: the command, and no reply to it.
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/compact')]), 'done')
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/compact 要点だけ残す'), entry('user', ' /context ')]), 'done')
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/model opus')]), 'done')
+  // /clear starts the conversation anew: what was proposed before it no longer applies.
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/clear')]), null)
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/compact'), entry('user', '/clear')]), null)
+  // A prompt that only mentions a path, or a command followed by a prompt, is not skipped.
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/Users/shin を見て')]), null)
+  assert.equal(lastReplyOf([entry('assistant', 'done'), entry('user', '/compact'), entry('user', '次へ')]), null)
+  assert.equal(lastReplyOf([entry('user', '/compact')]), null)
+})
+
 test('a chat is read with agent read, and an Orca without it reads Claude’s transcripts as before', async () => {
   const whole = block([{ label: 'A', prompt: 'a' }])
   const address = 'orca_session_id:24cd4041-94bf-4a5a-bdfc-78bfbe41bcf9'
@@ -198,7 +212,7 @@ test('a chat is read with agent read, and an Orca without it reads Claude’s tr
   const fallback = async (path, said) => { fallbacks.push([path, said]); return 'from transcript' }
   const read = createChatReader({ run: async (args) => { calls.push(args); return { ok: true, result: { state: 'done', entries: [entry('assistant', whole)] } } }, fallback })
   assert.equal(await read({ path: BOT, said: 'done', address, agent: 'codex' }), whole, 'a Codex chat too')
-  assert.deepEqual(calls[0], ['agent', 'read', '--id', address, '--limit', '3', '--json'])
+  assert.deepEqual(calls[0], ['agent', 'read', '--id', address, '--limit', '6', '--json'])
   assert.deepEqual(fallbacks, [])
 
   const working = createChatReader({ run: async () => ({ result: { state: 'working', entries: [entry('assistant', whole)] } }), fallback })
