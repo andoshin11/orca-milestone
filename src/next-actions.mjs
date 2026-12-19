@@ -28,7 +28,12 @@ const DETAIL_MAX = 200
 // One key each: the menu takes the number of an option as a single key press.
 const OPTIONS_MAX = 9
 const QUESTIONS_MAX = 4
-const NEXT_BLOCK = /```next[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/
+const NEXT_OPENING = /```next[ \t]*\r?\n/g
+const FENCE = /\r?\n?```/g
+// What web search makes an agent add after its answer, the next block included: a list of the
+// pages it read, under a heading such as `Sources:`. Nothing else may follow the block.
+const SOURCES_HEADING = /^(?:#+\s*)?(?:\*\*)?(?:sources|出典|参考(?:資料|文献|リンク)?)(?:\*\*)?\s*[:：]?\s*(?:\*\*)?$/i
+const SOURCE_LINE = /^(?:[-*+]|\d+[.)])\s+(?:\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)|<?https?:\/\/\S+)/
 const CONTROL = /[\u0000-\u001f\u007f]/
 const TRACKED_AGENTS = new Set(['claude', 'codex'])
 const PERMISSION_STATES = ['waiting', 'permission']
@@ -84,13 +89,37 @@ function reasonOf(reason) {
   return shorten(reason, REASON_MAX)
 }
 
-/** The buttons of a reply, or none when its last thing is not a valid next block. */
+function isSources(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  return lines.length > 1 && SOURCES_HEADING.test(lines[0]) && lines.slice(1).every((line) => SOURCE_LINE.test(line))
+}
+
+/**
+ * What the next block of a reply holds, when nothing but its sources follows it. As one pattern
+ * anchored at the end would: the first opening, then the shortest content that leaves only that
+ * after its fence, since a prompt may itself mention ```next.
+ */
+function blockOf(message) {
+  if (typeof message !== 'string') return null
+  for (const opening of message.matchAll(NEXT_OPENING)) {
+    const start = opening.index + opening[0].length
+    const fence = new RegExp(FENCE)
+    fence.lastIndex = start
+    for (let close = fence.exec(message); close; close = fence.exec(message)) {
+      const after = message.slice(close.index + close[0].length)
+      if (!after.trim() || isSources(after)) return message.slice(start, close.index)
+    }
+  }
+  return null
+}
+
+/** The buttons of a reply, or none when its last thing, but for its sources, is not a valid next block. */
 export function parseSuggestions(message) {
-  const block = NEXT_BLOCK.exec(message ?? '')
-  if (!block) return []
+  const block = blockOf(message)
+  if (block === null) return []
   let list
   try {
-    list = JSON.parse(block[1])
+    list = JSON.parse(block)
   } catch {
     return []
   }

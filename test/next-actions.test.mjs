@@ -28,6 +28,21 @@ test('parseSuggestions keeps up to three valid buttons from a block at the very 
   assert.deepEqual(parseSuggestions(null), [])
 })
 
+test('a list of sources after the block, as web search adds, still leaves its buttons', () => {
+  const sources = '\nSources:\n- [WebGPU (web.dev)](https://web.dev/blog/webgpu)\n- [three.js manual](https://threejs.org/manual/en/webgpurenderer)\n'
+  assert.deepEqual(parseSuggestions(`${block([proposal()])}${sources}`), [{ ...proposal(), reason: '' }])
+  for (const heading of ['**Sources:**', '出典:', '## 参考リンク']) {
+    assert.equal(parseSuggestions(`${block([proposal()])}\n${heading}\n1. https://example.com/a\n`).length, 1, heading)
+  }
+  // A prompt may mention ```next itself, and anything but sources after the block leaves none.
+  const mentions = proposal({ prompt: 'Chat で ```next ブロックを描画する要望を書いてください' })
+  assert.deepEqual(parseSuggestions(block([mentions])), [{ ...mentions, reason: '' }])
+  assert.deepEqual(parseSuggestions(`${block([mentions])}${sources}`), [{ ...mentions, reason: '' }])
+  assert.deepEqual(parseSuggestions(`${block([proposal()])}\nSources:\n- [a](https://a.example)\nand more\n`), [])
+  assert.deepEqual(parseSuggestions(`${block([proposal()])}\nSources:\n`), [])
+  assert.deepEqual(parseSuggestions(`${block([proposal()])}\n- [a](https://a.example)\n`), [])
+})
+
 test('a bad reason costs only the reason', () => {
   for (const reason of [undefined, 3, '', 'a\nb']) assert.equal(parseSuggestions(block([proposal({ reason })]))[0].reason, '', String(reason))
 })
